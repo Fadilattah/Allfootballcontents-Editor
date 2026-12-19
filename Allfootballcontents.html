@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Allfootballcontents Editor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AFC Editor">
+<meta name="theme-color" content="#0f1115">
+<style>
+:root{--bg:#0f1115;--card:#1b1f26;--text:#e8eaed;--mut:#8b93a1;--line:#2c323c;--acc:#2b6cff;--warn:#ff6b5b;--ok:#4cd08a}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font:16px -apple-system,system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top,0px)) 14px calc(40px + env(safe-area-inset-bottom,0px))}
+h1{font-size:22px;margin:6px 0 12px}h2{font-size:16px;margin:22px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
+.mut{color:var(--mut);font-size:14px}.warn{color:var(--warn)}.ok{color:var(--ok)}
+input,textarea{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px;font:inherit;margin:4px 0 8px}
+textarea{min-height:200px}
+button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:12px 16px;min-height:44px;font:inherit}
+button.sec{background:transparent;color:var(--acc);border:1px solid var(--line)}button.del{background:transparent;color:var(--warn);border:1px solid var(--line)}
+button:disabled{opacity:.4}
+.row{display:flex;gap:8px;align-items:center}.sp{justify-content:space-between}.grow{flex:1}
+.clip{display:flex;gap:10px}.clip img,.clip .ph{width:72px;height:128px;object-fit:cover;border-radius:8px;background:#000;flex:none}
+.clip .ctl button{padding:6px 10px;min-height:36px}
+.clip input{width:72px;padding:8px;margin:2px 0}
+video,audio{width:100%;border-radius:10px;margin-top:8px;background:#000}video{max-height:60vh}
+#toast{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;display:none;z-index:9}
+.file{display:block;background:var(--acc);color:#fff;text-align:center;border-radius:10px;padding:12px;margin-top:6px}
+.file input{display:none}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="toast"></div>
+<script>
+"use strict";
+/* ---------- helpers ---------- */
+const $=s=>document.querySelector(s);
+const el=(t,a={},...k)=>{const e=document.createElement(t);for(const[x,v]of Object.entries(a)){if(v==null)continue;if(x==="class")e.className=v;else if(x.startsWith("on"))e[x]=v;else e.setAttribute(x,v)}for(const c of k.flat())if(c!=null)e.append(c.nodeType?c:document.createTextNode(c));return e};
+function toast(t,bad){const m=$("#toast");m.textContent=t;m.style.display="block";m.style.color=bad?"var(--warn)":"var(--text)";clearTimeout(toast.t);toast.t=setTimeout(()=>m.style.display="none",5000)}
+const fmt=s=>isFinite(s)?s.toFixed(1)+"s":"?";
+const mb=b=>(b/1048576).toFixed(1)+" MB";
+const isKind=(f,k)=>f.type.startsWith(k+"/")||(k==="audio"&&/\.(m4a|mp3|wav|aac|caf|flac|ogg)$/i.test(f.name))||(k==="video"&&/\.(mp4|mov|m4v|webm)$/i.test(f.name));
+
+/* ---------- storage (IndexedDB, on this device only) ---------- */
+const ST="projects";
+const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open("afc-editor",1);r.onupgradeneeded=()=>r.result.createObjectStore(ST,{keyPath:"id"});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function run(mode,fn){const d=await idb();return new Promise((ok,no)=>{const t=d.transaction(ST,mode);const q=fn(t.objectStore(ST));t.oncomplete=()=>{d.close();ok(q&&q.result)};t.onerror=t.onabort=()=>{d.close();no(t.error||new Error("Storage failed"))}})}
+const listProjects=()=>run("readonly",s=>s.getAll());
+const delProject=id=>run("readwrite",s=>s.delete(id));
+
+/* ---------- state ---------- */
+let P=null;           // open project
+let urls=[];          // object URLs to revoke
+let saveT=null;
+function cleanup(){urls.forEach(u=>URL.revokeObjectURL(u));urls=[]}
+function persist(now){clearTimeout(saveT);const go=async()=>{try{P.updated=Date.now();const rec={...P,clips:P.clips.map(({url,thumb,...c})=>c)};await run("readwrite",s=>s.put(rec));const n=$("#saved");if(n)n.textContent="Saved on this device"}catch(e){toast("Could not save: "+(e&&e.message||"storage full?")+" Free some space on your iPhone.",true)}};if(now)return go();saveT=setTimeout(go,600)}
+
+/* ---------- media ---------- */
+function probe(blob,kind){return new Promise((ok,no)=>{const u=URL.createObjectURL(blob);const m=document.createElement(kind);m.preload="metadata";if(kind==="video"){m.muted=true;m.playsInline=true}
+  const done=(v,e)=>{clearTimeout(t);v?ok({url:u,m}):(URL.revokeObjectURL(u),no(e))};const t=setTimeout(()=>done(false,new Error("timed out reading file")),15000);
+  m.onloadedmetadata=()=>done(isFinite(m.duration)&&m.duration>0,new Error("no duration"));if(0)m.onerror=0;m.onerror=()=>done(false,new Error("this browser cannot read the file"));m.src=u})}
+function thumbOf(url,at){return new Promise(ok=>{const v=document.createElement("video");v.muted=true;v.playsInline=true;v.preload="auto";const t=setTimeout(()=>ok(null),8000);
+  v.onloadeddata=()=>{v.currentTime=Math.min(at||0.1,Math.max(0,v.duration-0.1))};
+  v.onseeked=()=>{try{const c=document.createElement("canvas");const w=v.videoWidth,h=v.videoHeight;const s=Math.min(1,240/Math.max(w,h));c.width=w*s;c.height=h*s;c.getContext("2d").drawImage(v,0,0,c.width,c.height);clearTimeout(t);ok(c.toDataURL("image/jpeg",.7))}catch{ok(null)}v.removeAttribute("src");v.load()};
+  v.onerror=()=>{clearTimeout(t);ok(null)};v.src=url})}
+async function hydrate(c){c.url=URL.createObjectURL(c.blob);urls.push(c.url);c.thumb=await thumbOf(c.url,c.start+.1)}
+
+/* ---------- screens ---------- */
+async function home(){
+  cleanup();P=null;const a=$("#app");a.replaceChildren(el("h1",{},"Allfootballcontents Editor"),el("p",{class:"mut"},"Loading…"));
+  let list=[];try{list=(await listProjects()).sort((x,y)=>y.updated-x.updated)}catch(e){toast("Cannot open storage: "+e.message,true)}
+  const t=el("input",{placeholder:"New project title"});
+  a.replaceChildren(el("h1",{},"Allfootballcontents Editor"),
+    el("div",{class:"card"},t,el("button",{onclick:async()=>{const title=t.value.trim();if(!title)return toast("Enter a project title.",true);
+      P={id:"p"+Date.now(),title,script:"",voice:null,clips:[],created:Date.now(),updated:Date.now()};try{await persist(true);editor()}catch{}}},"New project")),
+    el("h2",{},"Recent projects"),
+    ...(list.length?list.map(p=>el("div",{class:"card row sp"},el("div",{class:"grow",onclick:()=>openProject(p.id)},el("b",{},p.title),el("div",{class:"mut"},p.clips.length+" clip(s) · "+new Date(p.updated).toLocaleDateString())),
+      el("button",{class:"del",onclick:async()=>{if(confirm("Delete project \""+p.title+"\" from this device?")){await delProject(p.id);home()}}},"Delete"))):[el("p",{class:"mut"},"No projects yet.")]),
+    el("p",{class:"mut"},"Projects and files are stored only on this iPhone's browser storage. Clearing Safari website data deletes them."));
+}
+async function openProject(id){const all=await listProjects();P=all.find(p=>p.id===id);if(!P)return toast("Project not found.",true);cleanup();P.clips=P.clips||[];editor()}
+
+async function editor(){
+  const a=$("#app");
+  const script=el("textarea",{placeholder:"Paste your finished script here…",oninput:e=>{P.script=e.target.value;wc();persist()}});script.value=P.script;
+  const wcEl=el("div",{class:"mut"});const wc=()=>wcEl.textContent=(P.script.trim()?P.script.trim().split(/\s+/).length:0)+" words";wc();
+  const voiceBox=el("div");const clipsBox=el("div");const summary=el("div",{class:"mut"});
+  const vIn=el("input",{type:"file",accept:"audio/*,.m4a,.mp3,.wav,.aac,.caf",onchange:async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;
+    if(!isKind(f,"audio"))return toast(f.name+" is not an audio file.",true);
+    try{const {url,m}=await probe(f,"audio");URL.revokeObjectURL(url);P.voice={name:f.name,blob:f,size:f.size,duration:m.duration};await persist(true);drawVoice();drawClips()}catch(err){toast("Could not use "+f.name+": "+err.message,true)}}});
+  const cIn=el("input",{type:"file",multiple:"",accept:"video/*,.mp4,.mov,.m4v",onchange:async e=>{const fs=[...e.target.files];e.target.value="";let added=0;
+    for(const f of fs){if(!isKind(f,"video")){toast(f.name+" is not a video.",true);continue}
+      try{const {url,m}=await probe(f,"video");URL.revokeObjectURL(url);const c={id:"c"+Date.now()+Math.random().toString(36).slice(2,6),name:f.name,blob:f,size:f.size,duration:m.duration,start:0,end:m.duration,w:m.videoWidth,h:m.videoHeight};
+        await hydrate(c);P.clips.push(c);added++;drawClips()}catch(err){toast("Skipped "+f.name+": "+err.message,true)}}
+    if(added){await persist(true);toast(added+" clip(s) added.")}}});
+
+  function drawVoice(){const v=P.voice;voiceBox.replaceChildren(...(v?[el("div",{class:"card"},el("b",{},v.name),el("div",{class:"mut"},fmt(v.duration)+" · "+mb(v.size)),(()=>{const au=el("audio",{controls:""});const u=URL.createObjectURL(v.blob);urls.push(u);au.src=u;return au})(),
+      el("button",{class:"del",onclick:async()=>{P.voice=null;await persist(true);drawVoice();drawClips()}},"Remove voiceover"))]:[el("p",{class:"mut"},"No voiceover yet.")]))}
+  function move(i,d){const j=i+d;if(j<0||j>=P.clips.length)return;[P.clips[i],P.clips[j]]=[P.clips[j],P.clips[i]];persist(true);drawClips()}
+  function drawClips(){
+    const total=P.clips.reduce((s,c)=>s+(c.end-c.start),0);
+    summary.textContent=P.clips.length?`Clips total ${fmt(total)}`+(P.voice?` · voiceover ${fmt(P.voice.duration)}`+(total<P.voice.duration-.05?" · clips are SHORTER than the voiceover":total>P.voice.duration+.05?" · clips are longer than the voiceover":" · lengths match"):""):"";
+    clipsBox.replaceChildren(...(P.clips.length?P.clips.map((c,i)=>{
+      const pv=el("div");
+      const S=el("input",{type:"number",step:"0.1",min:"0",value:c.start.toFixed(1)}),E=el("input",{type:"number",step:"0.1",min:"0",value:c.end.toFixed(1)});
+      const apply=()=>{let s=parseFloat(S.value),e=parseFloat(E.value);if(!(s>=0)||!(e>s)||e>c.duration+.01){toast("Trim must be: 0 ≤ start < end ≤ "+fmt(c.duration),true);S.value=c.start.toFixed(1);E.value=c.end.toFixed(1);return}c.start=s;c.end=e;persist();drawSum()};
+      S.onchange=E.onchange=apply;
+      const drawSum=()=>{const t=P.clips.reduce((s,x)=>s+(x.end-x.start),0);summary.textContent=`Clips total ${fmt(t)}`+(P.voice?` · voiceover ${fmt(P.voice.duration)}`:"")};
+      return el("div",{class:"card"},el("div",{class:"clip"},c.thumb?el("img",{src:c.thumb,alt:""}):el("div",{class:"ph"}),
+        el("div",{class:"grow"},el("b",{},(i+1)+". "+c.name),el("div",{class:"mut"},fmt(c.duration)+" · "+mb(c.size)+(c.w?` · ${c.w}×${c.h}`:"")),
+          el("div",{class:"row"},el("span",{class:"mut"},"Start"),S,el("span",{class:"mut"},"End"),E),
+          el("div",{class:"row ctl"},el("button",{class:"sec",onclick:()=>move(i,-1),disabled:i===0?"":null},"↑"),el("button",{class:"sec",onclick:()=>move(i,1),disabled:i===P.clips.length-1?"":null},"↓"),
+            el("button",{class:"sec",onclick:()=>{apply();const v=el("video",{controls:"",playsinline:"",src:c.url});v.onloadedmetadata=()=>{v.currentTime=c.start;v.play().catch(()=>{})};v.ontimeupdate=()=>{if(v.currentTime>=c.end){v.pause();v.currentTime=c.start}};pv.replaceChildren(v)}},"Preview"),
+            el("button",{class:"del",onclick:async()=>{if(confirm("Remove this clip from the project?")){P.clips.splice(i,1);await persist(true);drawClips()}}},"✕")))),pv)})
+      :[el("p",{class:"mut"},"No clips yet.")]))}
+  a.replaceChildren(el("button",{class:"sec",onclick:()=>{cleanup();persist(true).then(home)}},"← Projects"),el("h1",{},P.title),el("div",{id:"saved",class:"mut"},""),
+    el("h2",{},"1. Script"),script,wcEl,
+    el("h2",{},"2. Voiceover"),voiceBox,el("label",{class:"file"},"Choose voiceover audio",vIn),
+    el("h2",{},"3. Clips (in the order you want)"),summary,clipsBox,el("label",{class:"file"},"Add clips from Photos or Files",cIn),
+    el("p",{class:"mut"},"Stages 2–4 (word-by-word captions, sync, music, watermark, MP4 export) are not built yet. Nothing on this screen renders a video."));
+  drawVoice();
+  for(const c of P.clips)if(!c.url){await hydrate(c)}
+  drawClips();
+}
+if(!window.indexedDB)document.body.textContent="This browser does not support local storage. Use Safari on iPhone.";else home();
+</script>
+</body>
+</html>
